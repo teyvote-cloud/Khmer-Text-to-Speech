@@ -65,6 +65,8 @@ export function buildStoryboardScenesFromSpeakers(
       const lineText =
         langView !== "original" && langView !== "all" && seg.translations?.[langView]
           ? seg.translations[langView]
+          : langView === "all" && seg.translations?.km
+          ? seg.translations.km
           : seg.text;
 
       return {

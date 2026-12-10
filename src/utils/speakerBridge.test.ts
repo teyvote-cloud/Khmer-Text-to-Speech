@@ -60,6 +60,24 @@ test("buildStoryboardScenesFromSpeakers maps male and female speakers consistent
   assert.equal(scenes[0].voice, scenes[2].voice);
   assert.equal(scenes[0].pause_ms, 500);
   assert.equal(scenes[0].measuredDurationSec, 2.5);
+
+  const kmDubScenes = buildStoryboardScenesFromSpeakers(
+    [
+      {
+        id: "seg-km-1",
+        speakerId: "S1",
+        speakerLabel: "តួអង្គប្រុស ១",
+        gender: "male",
+        startSec: 0,
+        endSec: 2.0,
+        text: "Hello everyone.",
+        translations: { km: "សួស្តីអ្នកទាំងអស់គ្នា។" },
+      },
+    ],
+    APSARA_VOICES,
+    "all"
+  );
+  assert.equal(kmDubScenes[0].text, "សួស្តីអ្នកទាំងអស់គ្នា។");
 });
 
 test("formatSpeakerTranslationsTxt exports timestamped and plain translated text accurately", () => {

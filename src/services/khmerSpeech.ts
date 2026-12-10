@@ -3,7 +3,19 @@ import type { SpeakerGender, SpeakerSegment } from "../utils/speakerBridge";
 export type { SpeakerGender, SpeakerSegment };
 
 export type SpeechEngineMode = "browser" | "gemini-live";
-export type SpeechLanguageMode = "km" | "auto";
+export type SpeechLanguageMode = "km" | "auto" | "translate-km";
+
+export interface TranscribeAudioResult {
+  transcript: string;
+  originalTranscript?: string;
+  detectedLanguage?: string;
+}
+
+function toApiLanguageHint(mode: SpeechLanguageMode): string {
+  if (mode === "translate-km") return "translate-km";
+  if (mode === "auto") return "km-en";
+  return "km";
+}
 
 interface BrowserSpeechRecognitionEvent extends Event {
   resultIndex: number;
@@ -156,7 +168,7 @@ export function startBrowserKhmerSpeech(
     if (!shouldContinue) return;
     const rec = new Ctor();
     recognition = rec;
-    rec.lang = langMode === "km" ? "km-KH" : "km-KH";
+    rec.lang = langMode === "translate-km" ? "en-US" : "km-KH";
     rec.continuous = true;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
@@ -604,28 +616,44 @@ async function blobToBase64AndMime(
   return { base64, mimeType: resolvedMime };
 }
 
-export async function transcribeAudioBlob(
+export async function transcribeAudioBlobDetailed(
   blob: Blob,
   languageHint: SpeechLanguageMode
-): Promise<string> {
+): Promise<TranscribeAudioResult> {
   const { base64, mimeType } = await blobToBase64AndMime(blob);
-  const data = await postJsonApi<{ transcript?: string }>(
+  const data = await postJsonApi<{
+    transcript?: string;
+    originalTranscript?: string;
+    detectedLanguage?: string;
+  }>(
     "/api/transcribe-audio",
     {
       audioBase64: base64,
       mimeType,
-      languageHint: languageHint === "auto" ? "km-en" : "km",
+      languageHint: toApiLanguageHint(languageHint),
     },
     "មិនអាចបម្លែងសំឡេងជាអត្ថបទបានទេ។"
   );
-  return data.transcript ?? "";
+  return {
+    transcript: data.transcript ?? "",
+    originalTranscript: data.originalTranscript,
+    detectedLanguage: data.detectedLanguage,
+  };
 }
 
-export async function transcribeMediaFile(
+export async function transcribeAudioBlob(
+  blob: Blob,
+  languageHint: SpeechLanguageMode
+): Promise<string> {
+  const res = await transcribeAudioBlobDetailed(blob, languageHint);
+  return res.transcript;
+}
+
+export async function transcribeMediaFileDetailed(
   file: File,
   languageHint: SpeechLanguageMode,
   onProgress?: (stage: string) => void
-): Promise<string> {
+): Promise<TranscribeAudioResult> {
   if (!file || file.size < 128) {
     throw new Error("ឯកសារនេះទទេ ឬមានទំហំតូចពេកមិនអាចបម្លែងបានទេ។");
   }
@@ -669,6 +697,8 @@ export async function transcribeMediaFile(
       Math.ceil(channelData.length / chunkSamples)
     );
     const parts: string[] = [];
+    const origParts: string[] = [];
+    let detectedLang: string | undefined;
 
     for (let idx = 0; idx < totalChunks; idx++) {
       const start = idx * chunkSamples;
@@ -679,20 +709,34 @@ export async function transcribeMediaFile(
 
       onProgress?.(
         totalChunks > 1
-          ? `កំពុងបម្លែងសំឡេង (ភាគ ${idx + 1}/${totalChunks})...`
+          ? languageHint === "translate-km"
+            ? `កំពុងបកប្រែសំឡេងដើម → ខ្មែរ (ភាគ ${idx + 1}/${totalChunks})...`
+            : `កំពុងបម្លែងសំឡេង (ភាគ ${idx + 1}/${totalChunks})...`
+          : languageHint === "translate-km"
+          ? "កំពុងបកប្រែសំឡេងដើមទៅជាភាសាខ្មែរ..."
           : "កំពុងបម្លែងសំឡេងជាអក្សរខ្មែរ..."
       );
 
-      const text = await transcribeAudioBlob(blob, languageHint);
-      if (text.trim()) {
-        parts.push(text.trim());
+      const chunkResult = await transcribeAudioBlobDetailed(blob, languageHint);
+      if (chunkResult.transcript.trim()) {
+        parts.push(chunkResult.transcript.trim());
+      }
+      if (chunkResult.originalTranscript?.trim()) {
+        origParts.push(chunkResult.originalTranscript.trim());
+      }
+      if (!detectedLang && chunkResult.detectedLanguage) {
+        detectedLang = chunkResult.detectedLanguage;
       }
     }
 
     if (parts.length === 0) {
       throw new Error("មិនមានសំឡេងនិយាយត្រូវបានរកឃើញនៅក្នុងឯកសារនេះទេ។");
     }
-    return parts.join(" ");
+    return {
+      transcript: parts.join(" "),
+      originalTranscript: origParts.length > 0 ? origParts.join(" ") : undefined,
+      detectedLanguage: detectedLang,
+    };
   } catch (extractErr) {
     if (
       extractErr instanceof Error &&
@@ -707,9 +751,22 @@ export async function transcribeMediaFile(
       );
     }
 
-    onProgress?.("កំពុងបញ្ជូនឯកសារ MP4 ទៅបម្លែង...");
-    return transcribeAudioBlob(file, languageHint);
+    onProgress?.(
+      languageHint === "translate-km"
+        ? "កំពុងបញ្ជូនឯកសារ MP4 ទៅបកប្រែជាភាសាខ្មែរ..."
+        : "កំពុងបញ្ជូនឯកសារ MP4 ទៅបម្លែង..."
+    );
+    return transcribeAudioBlobDetailed(file, languageHint);
   }
+}
+
+export async function transcribeMediaFile(
+  file: File,
+  languageHint: SpeechLanguageMode,
+  onProgress?: (stage: string) => void
+): Promise<string> {
+  const res = await transcribeMediaFileDetailed(file, languageHint, onProgress);
+  return res.transcript;
 }
 
 export async function polishKhmerText(text: string): Promise<string> {
@@ -728,6 +785,7 @@ export interface TranslationLanguageOption {
 }
 
 export const TARGET_TRANSLATION_LANGUAGES: TranslationLanguageOption[] = [
+  { code: "km", labelKh: "ខ្មែរ", nativeLabel: "អក្សរខ្មែរ" },
   { code: "en", labelKh: "អង់គ្លេស", nativeLabel: "English" },
   { code: "zh", labelKh: "ចិន", nativeLabel: "中文" },
   { code: "th", labelKh: "ថៃ", nativeLabel: "ไทย" },
@@ -736,7 +794,6 @@ export const TARGET_TRANSLATION_LANGUAGES: TranslationLanguageOption[] = [
   { code: "ja", labelKh: "ជប៉ុន", nativeLabel: "日本語" },
   { code: "ko", labelKh: "កូរ៉េ", nativeLabel: "한국어" },
   { code: "es", labelKh: "អេស្ប៉ាញ", nativeLabel: "Español" },
-  { code: "km", labelKh: "ខ្មែរ", nativeLabel: "ភាសាខ្មែរ" },
 ];
 
 export interface TranslatedOutputItem {
@@ -760,7 +817,8 @@ export async function translateTranscriptMultilingual(
 export async function analyzeSpeakersInAudioBlob(
   blob: Blob,
   languageHint: SpeechLanguageMode,
-  offsetSeconds = 0
+  offsetSeconds = 0,
+  translateToKhmer = false
 ): Promise<SpeakerSegment[]> {
   const { base64, mimeType } = await blobToBase64AndMime(blob);
   const data = await postJsonApi<{ segments?: SpeakerSegment[] }>(
@@ -768,8 +826,9 @@ export async function analyzeSpeakersInAudioBlob(
     {
       audioBase64: base64,
       mimeType,
-      languageHint: languageHint === "auto" ? "km-en" : "km",
+      languageHint: toApiLanguageHint(languageHint),
       offsetSeconds,
+      translateToKhmer: translateToKhmer || languageHint === "translate-km",
     },
     "មិនអាចវិភាគសំឡេងតួអង្គបានទេ។"
   );
@@ -779,12 +838,14 @@ export async function analyzeSpeakersInAudioBlob(
 export async function analyzeSpeakersInMediaFile(
   file: File,
   languageHint: SpeechLanguageMode,
-  onProgress?: (stage: string) => void
+  onProgress?: (stage: string) => void,
+  translateToKhmer = false
 ): Promise<SpeakerSegment[]> {
   if (!file || file.size < 128) {
     throw new Error("ឯកសារនេះទទេ ឬមានទំហំតូចពេកមិនអាចវិភាគបានទេ។");
   }
 
+  const isTranslateKh = translateToKhmer || languageHint === "translate-km";
   const isVideoLike =
     file.type.startsWith("video/") ||
     /\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name);
@@ -792,7 +853,11 @@ export async function analyzeSpeakersInMediaFile(
   try {
     onProgress?.(
       isVideoLike
-        ? "កំពុងទាញយកសំឡេងពី MP4 ដើម្បីវិភាគតួអង្គ..."
+        ? isTranslateKh
+          ? "កំពុងទាញយកសំឡេងពី MP4 ដើម្បីបកប្រែជាខ្មែរ..."
+          : "កំពុងទាញយកសំឡេងពី MP4 ដើម្បីវិភាគតួអង្គ..."
+        : isTranslateKh
+        ? "កំពុងរៀបចំសំឡេងដើមដើម្បីបកប្រែជាខ្មែរ..."
         : "កំពុងរៀបចំសំឡេងដើម្បីវិភាគតួអង្គ..."
     );
     const arrayBuffer = await file.arrayBuffer();
@@ -834,14 +899,19 @@ export async function analyzeSpeakersInMediaFile(
 
       onProgress?.(
         totalChunks > 1
-          ? `កំពុងវិភាគសំឡេង ប្រុស/ស្រី (ភាគ ${idx + 1}/${totalChunks})...`
+          ? isTranslateKh
+            ? `កំពុងបកប្រែសំឡេងដើម → ខ្មែរ (ភាគ ${idx + 1}/${totalChunks})...`
+            : `កំពុងវិភាគសំឡេង ប្រុស/ស្រី (ភាគ ${idx + 1}/${totalChunks})...`
+          : isTranslateKh
+          ? "កំពុងវិភាគតួអង្គ និងបកប្រែសំឡេងដើម → ខ្មែរ..."
           : "កំពុងវិភាគសំឡេង ប្រុស / ស្រី តាមឃ្លា និងវិនាទី..."
       );
 
       const chunkSegments = await analyzeSpeakersInAudioBlob(
         blob,
         languageHint,
-        idx * 180
+        idx * 180,
+        isTranslateKh
       );
       allSegments.push(...chunkSegments);
     }
@@ -864,8 +934,12 @@ export async function analyzeSpeakersInMediaFile(
       );
     }
 
-    onProgress?.("កំពុងវិភាគសំឡេង ប្រុស / ស្រី ពីឯកសារ...");
-    return analyzeSpeakersInAudioBlob(file, languageHint, 0);
+    onProgress?.(
+      isTranslateKh
+        ? "កំពុងបកប្រែសំឡេងដើមទៅជាខ្មែរ..."
+        : "កំពុងវិភាគសំឡេង ប្រុស / ស្រី ពីឯកសារ..."
+    );
+    return analyzeSpeakersInAudioBlob(file, languageHint, 0, isTranslateKh);
   }
 }
 

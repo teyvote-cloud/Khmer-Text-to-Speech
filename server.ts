@@ -783,11 +783,13 @@ async function createApp() {
           : "audio/wav");
 
       const isVideoInput = normalizedMime.startsWith("video/");
+      const isTranslateToKhmer = languageHint === "translate-km";
 
-      const promptText =
-        languageHint === "km-en"
-          ? "Transcribe all spoken speech in this media accurately. The primary language is Khmer (អក្សរខ្មែរ), with occasional English terms. Write Khmer in standard Khmer Unicode script (U+1780–U+17FF) and English words in English. CRITICAL STRICT RULE: NEVER output Thai script or Thai words (អក្សរថៃ U+0E00–U+0E7F) and NEVER mix Thai with Khmer under any circumstances. Add natural Khmer punctuation (។, ?) where appropriate. Return only the transcribed text."
-          : "Transcribe all spoken Khmer speech in this media accurately in standard Khmer Unicode script (អក្សរខ្មែរ U+1780–U+17FF). CRITICAL STRICT RULE: NEVER output Thai script or Thai words (អក្សរថៃ U+0E00–U+0E7F) and NEVER mix Thai with Khmer under any circumstances, even if words sound similar. Preserve any spoken proper nouns or English terms as spoken. Add natural Khmer punctuation (។, ?) where appropriate. Return only the transcribed text without any introduction or notes.";
+      const promptText = isTranslateToKhmer
+        ? "Listen carefully to all speech in this audio/video in ANY original language (English, Chinese, Thai, Vietnamese, Korean, Japanese, French, Spanish, Khmer, or mixed languages). 1) Detect the primary spoken language name. 2) Transcribe what is spoken accurately in its original language/script. 3) Translate the full spoken meaning naturally and faithfully into pure, standard Khmer Unicode script (អក្សរខ្មែរ U+1780–U+17FF) with natural Khmer punctuation (។, ?). CRITICAL STRICT RULE: In khmerTranslation, NEVER output Thai script or Thai words (U+0E00–U+0E7F) under any circumstances."
+        : languageHint === "km-en"
+        ? "Transcribe all spoken speech in this media accurately. The primary language is Khmer (អក្សរខ្មែរ), with occasional English terms. Write Khmer in standard Khmer Unicode script (U+1780–U+17FF) and English words in English. CRITICAL STRICT RULE: NEVER output Thai script or Thai words (អក្សរថៃ U+0E00–U+0E7F) and NEVER mix Thai with Khmer under any circumstances. Add natural Khmer punctuation (។, ?) where appropriate. Return only the transcribed text."
+        : "Transcribe all spoken Khmer speech in this media accurately in standard Khmer Unicode script (អក្សរខ្មែរ U+1780–U+17FF). CRITICAL STRICT RULE: NEVER output Thai script or Thai words (អក្សរថៃ U+0E00–U+0E7F) and NEVER mix Thai with Khmer under any circumstances, even if words sound similar. Preserve any spoken proper nouns or English terms as spoken. Add natural Khmer punctuation (។, ?) where appropriate. Return only the transcribed text without any introduction or notes.";
 
       const contentsPayload = {
         parts: [
@@ -800,6 +802,72 @@ async function createApp() {
           { text: promptText },
         ],
       };
+
+      if (isTranslateToKhmer) {
+        const translateAudioSchema = {
+          type: Type.OBJECT,
+          properties: {
+            detectedLanguage: { type: Type.STRING },
+            originalTranscript: { type: Type.STRING },
+            khmerTranslation: { type: Type.STRING },
+          },
+          required: ["detectedLanguage", "originalTranscript", "khmerTranslation"],
+        };
+
+        let trResponse;
+        if (!shouldSkipHydrogen()) {
+          try {
+            trResponse = await withRetry(() =>
+              ai.models.generateContent({
+                model: "gemini-4-hydrogen",
+                contents: contentsPayload,
+                config: {
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                  responseMimeType: "application/json",
+                  responseSchema: translateAudioSchema,
+                },
+              })
+            );
+          } catch (err) {
+            markHydrogenQuotaHit(err);
+            if (!isTransientUnavailable(err) && !isQuotaExhausted(err)) throw err;
+            trResponse = await withRetry(() =>
+              ai.models.generateContent({
+                model: "gemini-3.5-flash-lite",
+                contents: contentsPayload,
+                config: {
+                  responseMimeType: "application/json",
+                  responseSchema: translateAudioSchema,
+                },
+              })
+            );
+          }
+        } else {
+          trResponse = await withRetry(() =>
+            ai.models.generateContent({
+              model: "gemini-3.5-flash-lite",
+              contents: contentsPayload,
+              config: {
+                responseMimeType: "application/json",
+                responseSchema: translateAudioSchema,
+              },
+            })
+          );
+        }
+
+        const parsedTr = JSON.parse((trResponse.text ?? "{}").trim() || "{}");
+        const detectedLanguage = String(parsedTr.detectedLanguage ?? "").trim();
+        const originalTranscript = String(parsedTr.originalTranscript ?? "").trim();
+        let khmerTranslation = String(parsedTr.khmerTranslation ?? "").trim();
+        if (THAI_SCRIPT_REGEX.test(khmerTranslation)) {
+          khmerTranslation = await enforcePureKhmerNoThai(khmerTranslation);
+        }
+        return res.json({
+          transcript: khmerTranslation || originalTranscript,
+          originalTranscript,
+          detectedLanguage,
+        });
+      }
 
       let response;
       if (isVideoInput) {
@@ -1031,7 +1099,7 @@ async function createApp() {
       }
 
       const langLabels: Record<string, string> = {
-        km: "Khmer (ភាសាខ្មែរ)",
+        km: "Khmer (អក្សរខ្មែរ)",
         en: "English",
         zh: "Chinese (Simplified)",
         th: "Thai",
@@ -1049,7 +1117,7 @@ async function createApp() {
       const promptBody = `Translate the following transcribed speech accurately into each requested target language: [${requestedList}].\n\nSource transcript:\n${text.trim()}`;
 
       const sysInst =
-        "You are a professional multilingual translator specializing in Khmer and international languages. Translate the provided speech transcript naturally and faithfully into every requested target language code, preserving meaning, tone, numbers, and paragraph breaks. CRITICAL STRICT RULE: Keep every language 100% pure and separated—never mix Thai script (U+0E00–U+0E7F) into Khmer output, and never mix Khmer script (U+1780–U+17FF) into Thai output. Return one entry per requested language code.";
+        "You are a professional multilingual translator specializing in Khmer and international languages. Translate the provided speech transcript naturally and faithfully into every requested target language code, preserving meaning, tone, numbers, and paragraph breaks. When target code 'km' (Khmer) is requested, output natural, well-punctuated standard Khmer Unicode script (អក្សរខ្មែរ U+1780–U+17FF); if the source text is already in Khmer, return clean, polished standard Khmer Unicode script faithfully. CRITICAL STRICT RULE: Keep every language 100% pure and separated—never mix Thai script (U+0E00–U+0E7F) into Khmer output, and never mix Khmer script (U+1780–U+17FF) into Thai output. Return one entry per requested language code in the exact requested order.";
 
       const schema = {
         type: Type.ARRAY,
@@ -1126,8 +1194,13 @@ async function createApp() {
             translatedText?: string;
           }) => {
             let txt = String(item.translatedText ?? "");
-            if (item.code === "km" && THAI_SCRIPT_REGEX.test(txt)) {
-              txt = await enforcePureKhmerNoThai(txt);
+            if (item.code === "km") {
+              if (THAI_SCRIPT_REGEX.test(txt)) {
+                txt = await enforcePureKhmerNoThai(txt);
+              }
+              if (!txt.trim() && /[\u1780-\u17FF]/.test(text)) {
+                txt = stripThaiChars(text.trim());
+              }
             } else if (item.code === "th") {
               txt = txt
                 .replace(/[\u1780-\u17FF]+/g, "")
@@ -1138,6 +1211,12 @@ async function createApp() {
           }
         )
       );
+
+      sanitizedItems.sort((a, b) => {
+        const ia = sanitizedLangs.indexOf(String(a.code ?? ""));
+        const ib = sanitizedLangs.indexOf(String(b.code ?? ""));
+        return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+      });
 
       return res.json({ translations: sanitizedItems });
     } catch (error: unknown) {
@@ -1164,8 +1243,13 @@ async function createApp() {
   // Analyze speakers (Male / Female), split by phrase, with second-level timestamps
   app.post("/api/analyze-speakers", async (req, res) => {
     try {
-      const { audioBase64, mimeType, languageHint, offsetSeconds } =
-        req.body ?? {};
+      const {
+        audioBase64,
+        mimeType,
+        languageHint,
+        offsetSeconds,
+        translateToKhmer,
+      } = req.body ?? {};
       if (!audioBase64 || typeof audioBase64 !== "string") {
         return res
           .status(400)
@@ -1212,13 +1296,17 @@ async function createApp() {
         ? Math.max(0, Number(offsetSeconds))
         : 0;
 
-      const langDesc =
-        languageHint === "km-en"
-          ? "The primary spoken language is Khmer (អក្សរខ្មែរ) with occasional English terms (keep English words in English)."
-          : "The spoken language is Khmer (អក្សរខ្មែរ Unicode U+1780–U+17FF).";
+      const shouldTranslateToKhmer =
+        Boolean(translateToKhmer) || languageHint === "translate-km";
+
+      const langDesc = shouldTranslateToKhmer
+        ? "The spoken audio may be in ANY original language (English, Chinese, Thai, Vietnamese, Korean, Japanese, French, Spanish, Khmer, or mixed). Transcribe `text` accurately in the ORIGINAL spoken language/script AND provide `khmerTranslation` translated naturally into pure standard Khmer Unicode script (អក្សរខ្មែរ U+1780–U+17FF)."
+        : languageHint === "km-en"
+        ? "The primary spoken language is Khmer (អក្សរខ្មែរ) with occasional English terms (keep English words in English)."
+        : "The spoken language is Khmer (អក្សរខ្មែរ Unicode U+1780–U+17FF).";
 
       const sysInst = [
-        "You are an expert Khmer audio diarization and voice analyst.",
+        "You are an expert audio diarization, voice analyst, and Khmer translator.",
         langDesc,
         "Analyze the audio/video carefully and split every spoken utterance into chronological phrases.",
         "For each phrase:",
@@ -1226,9 +1314,31 @@ async function createApp() {
         '2) Classify the speaker vocal gender strictly as "male", "female", or "unknown".',
         '3) Provide a natural Khmer speakerLabel including gender and character number, e.g. "តួអង្គប្រុស ១", "តួអង្គស្រី ១", "តួអង្គប្រុស ២", or "តួអង្គ ១" if gender is truly unclear.',
         "4) Provide accurate timestamps in seconds from the start of THIS audio clip: startSec and endSec (numbers in seconds, e.g., 0.4, 4.8). Ensure startSec >= 0 and endSec >= startSec.",
-        "5) Transcribe the exact spoken phrase cleanly in standard Khmer Unicode script with natural Khmer punctuation (។, ?).",
-        "CRITICAL STRICT RULE: NEVER output Thai script or Thai words (អក្សរថៃ U+0E00–U+0E7F) and NEVER mix Thai with Khmer under any circumstances.",
+        shouldTranslateToKhmer
+          ? "5) Transcribe the exact spoken phrase in `text` using its original spoken language/script, and set `khmerTranslation` to the natural Khmer Unicode translation (with natural Khmer punctuation ។, ?). NEVER output Thai script (U+0E00–U+0E7F) inside `khmerTranslation` or `speakerLabel`."
+          : "5) Transcribe the exact spoken phrase cleanly in standard Khmer Unicode script with natural Khmer punctuation (។, ?). CRITICAL STRICT RULE: NEVER output Thai script or Thai words (អក្សរថៃ U+0E00–U+0E7F) and NEVER mix Thai with Khmer under any circumstances.",
       ].join(" ");
+
+      const segmentProperties: Record<string, { type: Type }> = {
+        speakerId: { type: Type.STRING },
+        speakerLabel: { type: Type.STRING },
+        gender: { type: Type.STRING },
+        startSec: { type: Type.NUMBER },
+        endSec: { type: Type.NUMBER },
+        text: { type: Type.STRING },
+      };
+      const segmentRequired = [
+        "speakerId",
+        "speakerLabel",
+        "gender",
+        "startSec",
+        "endSec",
+        "text",
+      ];
+      if (shouldTranslateToKhmer) {
+        segmentProperties.khmerTranslation = { type: Type.STRING };
+        segmentRequired.push("khmerTranslation");
+      }
 
       const schema = {
         type: Type.OBJECT,
@@ -1239,22 +1349,8 @@ async function createApp() {
               "Chronological list of spoken phrases with speaker gender and timestamps in seconds.",
             items: {
               type: Type.OBJECT,
-              properties: {
-                speakerId: { type: Type.STRING },
-                speakerLabel: { type: Type.STRING },
-                gender: { type: Type.STRING },
-                startSec: { type: Type.NUMBER },
-                endSec: { type: Type.NUMBER },
-                text: { type: Type.STRING },
-              },
-              required: [
-                "speakerId",
-                "speakerLabel",
-                "gender",
-                "startSec",
-                "endSec",
-                "text",
-              ],
+              properties: segmentProperties,
+              required: segmentRequired,
             },
           },
         },
@@ -1270,7 +1366,9 @@ async function createApp() {
             },
           },
           {
-            text: "Analyze all speakers (Male/Female) in this media, split by spoken phrase, and return startSec, endSec, speakerLabel, gender, and Khmer text as JSON.",
+            text: shouldTranslateToKhmer
+              ? "Analyze all speakers (Male/Female) in this media, split by spoken phrase, and return startSec, endSec, speakerLabel, gender, original spoken text, and pure Khmer translation (khmerTranslation) as JSON."
+              : "Analyze all speakers (Male/Female) in this media, split by spoken phrase, and return startSec, endSec, speakerLabel, gender, and Khmer text as JSON.",
           },
         ],
       };
@@ -1335,6 +1433,7 @@ async function createApp() {
               startSec?: number;
               endSec?: number;
               text?: string;
+              khmerTranslation?: string;
             },
             index: number
           ) => {
@@ -1351,10 +1450,20 @@ async function createApp() {
                 : "unknown";
 
             let txt = String(seg.text ?? "").trim();
-            if (THAI_SCRIPT_REGEX.test(txt)) {
-              txt = await enforcePureKhmerNoThai(txt);
+            if (!shouldTranslateToKhmer) {
+              if (THAI_SCRIPT_REGEX.test(txt)) {
+                txt = await enforcePureKhmerNoThai(txt);
+              }
+              txt = stripThaiChars(txt);
             }
-            txt = stripThaiChars(txt);
+
+            let kmTr = String(seg.khmerTranslation ?? "").trim();
+            if (shouldTranslateToKhmer && kmTr) {
+              if (THAI_SCRIPT_REGEX.test(kmTr)) {
+                kmTr = await enforcePureKhmerNoThai(kmTr);
+              }
+              kmTr = stripThaiChars(kmTr);
+            }
 
             let label = stripThaiChars(String(seg.speakerLabel ?? "").trim());
             if (!label) {
@@ -1383,6 +1492,7 @@ async function createApp() {
               startSec: Math.round((baseOffset + startVal) * 10) / 10,
               endSec: Math.round((baseOffset + endVal) * 10) / 10,
               text: txt,
+              ...(kmTr ? { translations: { km: kmTr } } : {}),
             };
           }
         )
@@ -1472,7 +1582,7 @@ async function createApp() {
       }
 
       const langLabels: Record<string, string> = {
-        km: "Khmer (ភាសាខ្មែរ)",
+        km: "Khmer (អក្សរខ្មែរ)",
         en: "English",
         zh: "Chinese (Simplified)",
         th: "Thai",
@@ -1497,7 +1607,7 @@ async function createApp() {
       );
 
       const sysInst =
-        "You are an expert dialogue translator specializing in Khmer and international languages. Translate each speaker phrase in the provided dialogue array into every requested target language code while preserving natural conversational flow, speaker gender nuance, and tone across adjacent lines. CRITICAL STRICT RULE: Keep every language 100% pure—never mix Thai script (U+0E00–U+0E7F) into Khmer output, and never mix Khmer script (U+1780–U+17FF) into Thai output. Return one item per input segment id containing translations for every requested language code.";
+        "You are an expert dialogue translator specializing in Khmer and international languages. Translate each speaker phrase in the provided dialogue array into every requested target language code while preserving natural conversational flow, speaker gender nuance, and tone across adjacent lines. When target code 'km' (Khmer) is requested, output natural standard Khmer Unicode script (អក្សរខ្មែរ U+1780–U+17FF), preserving or refining Khmer lines cleanly if the source line is already in Khmer. CRITICAL STRICT RULE: Keep every language 100% pure—never mix Thai script (U+0E00–U+0E7F) into Khmer output, and never mix Khmer script (U+1780–U+17FF) into Thai output. Return one item per input segment id containing translations for every requested language code.";
 
       const promptBody = `Translate every dialogue segment below into these target languages: [${requestedList}].\n\nDialogue segments JSON:\n${dialogueJson}`;
 
@@ -1688,9 +1798,11 @@ async function createApp() {
             if (closed || clientWs.readyState !== WebSocket.OPEN) return;
             const content = message.serverContent;
             if (content?.interimInputTranscription?.text) {
-              const safeInterim = stripThaiChars(
-                content.interimInputTranscription.text
-              );
+              const rawInterim = content.interimInputTranscription.text;
+              const safeInterim =
+                langParam === "translate-km"
+                  ? rawInterim.trim()
+                  : stripThaiChars(rawInterim);
               if (safeInterim) {
                 clientWs.send(
                   JSON.stringify({
@@ -1702,7 +1814,43 @@ async function createApp() {
             }
             if (content?.inputTranscription?.text) {
               const rawFinal = content.inputTranscription.text;
-              if (THAI_SCRIPT_REGEX.test(rawFinal)) {
+              if (langParam === "translate-km") {
+                void withRetry(() =>
+                  ai.models.generateContent({
+                    model: "gemini-3.5-flash-lite",
+                    contents: rawFinal,
+                    config: {
+                      systemInstruction:
+                        "Translate the spoken phrase accurately and naturally into pure standard Khmer Unicode script (អក្សរខ្មែរ U+1780–U+17FF) with natural Khmer punctuation. If the input is already Khmer, clean it up cleanly. NEVER output Thai script (U+0E00–U+0E7F). Return only the Khmer translation.",
+                    },
+                  })
+                )
+                  .then(async (trRes) => {
+                    let kmOut = (trRes.text ?? "").trim();
+                    if (THAI_SCRIPT_REGEX.test(kmOut)) {
+                      kmOut = await enforcePureKhmerNoThai(kmOut);
+                    }
+                    kmOut = stripThaiChars(kmOut) || rawFinal;
+                    if (!closed && clientWs.readyState === WebSocket.OPEN && kmOut) {
+                      clientWs.send(
+                        JSON.stringify({
+                          type: "final",
+                          text: kmOut,
+                        })
+                      );
+                    }
+                  })
+                  .catch(() => {
+                    if (!closed && clientWs.readyState === WebSocket.OPEN) {
+                      clientWs.send(
+                        JSON.stringify({
+                          type: "final",
+                          text: rawFinal,
+                        })
+                      );
+                    }
+                  });
+              } else if (THAI_SCRIPT_REGEX.test(rawFinal)) {
                 void enforcePureKhmerNoThai(rawFinal).then((cleanFinal) => {
                   if (
                     !closed &&
@@ -1750,7 +1898,11 @@ async function createApp() {
     try {
       try {
         session = await connectLiveSession(
-          langParam === "km" ? ["km"] : ["km", "en"]
+          langParam === "km"
+            ? ["km"]
+            : langParam === "translate-km"
+            ? []
+            : ["km", "en"]
         );
       } catch {
         session = await connectLiveSession([]);

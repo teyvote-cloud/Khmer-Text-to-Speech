@@ -62,8 +62,8 @@ import {
   startGeminiLiveSpeech,
   startWavClipRecorder,
   TARGET_TRANSLATION_LANGUAGES,
-  transcribeAudioBlob,
-  transcribeMediaFile,
+  transcribeAudioBlobDetailed,
+  transcribeMediaFileDetailed,
   type TranslatedOutputItem,
   translateSpeakerSegments,
   translateTranscriptMultilingual,
@@ -202,7 +202,8 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
   const [engineMode, setEngineMode] = useState<SpeechEngineMode>(() =>
     browserSupported ? "browser" : "gemini-live"
   );
-  const [languageMode, setLanguageMode] = useState<SpeechLanguageMode>("km");
+  const [languageMode, setLanguageMode] =
+    useState<SpeechLanguageMode>("translate-km");
   const [enableVoiceCommands, setEnableVoiceCommands] = useState(true);
   const [autoSpacePhrases, setAutoSpacePhrases] = useState(true);
   const [listenStatus, setListenStatus] = useState<
@@ -223,6 +224,7 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
 
   // Multilingual translation state
   const [selectedTargetLangs, setSelectedTargetLangs] = useState<string[]>([
+    "km",
     "en",
     "zh",
     "vi",
@@ -293,11 +295,16 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
   const wavRecorderRef = useRef<WavClipRecorder | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const speakerFileInputRef = useRef<HTMLInputElement | null>(null);
+  const translateSpeakerFileInputRef = useRef<HTMLInputElement | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const segmentStopTimeRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const textRef = useRef(text);
   textRef.current = text;
+  const engineModeRef = useRef(engineMode);
+  engineModeRef.current = engineMode;
+  const languageModeRef = useRef(languageMode);
+  languageModeRef.current = languageMode;
   const enableCommandsRef = useRef(enableVoiceCommands);
   enableCommandsRef.current = enableVoiceCommands;
   const autoSpaceRef = useRef(autoSpacePhrases);
@@ -522,7 +529,25 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
 
     const callbacks = {
       onInterim: (interim: string) => setInterimText(interim),
-      onFinal: handleFinalTranscript,
+      onFinal: (spokenText: string) => {
+        if (
+          engineModeRef.current === "browser" &&
+          languageModeRef.current === "translate-km"
+        ) {
+          const trimmed = spokenText.trim();
+          if (!trimmed) return;
+          void translateTranscriptMultilingual(trimmed, ["km"])
+            .then((res) => {
+              const kmText = res[0]?.translatedText?.trim() || trimmed;
+              handleFinalTranscript(kmText);
+            })
+            .catch(() => {
+              handleFinalTranscript(trimmed);
+            });
+          return;
+        }
+        handleFinalTranscript(spokenText);
+      },
       onStatusChange: (status: "connecting" | "listening" | "stopped") =>
         setListenStatus(status),
       onAudioLevel: (lvl: number) => setAudioLevel(lvl),
@@ -757,45 +782,84 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
   );
 
   const runSpeakerAnalysisOnSource = useCallback(
-    async (sourceBlob: Blob, labelName: string) => {
+    async (
+      sourceBlob: Blob,
+      labelName: string,
+      translateToKhmerOverride = false
+    ) => {
+      const shouldTranslateKm =
+        translateToKhmerOverride || languageMode === "translate-km";
+      const effectiveMode: SpeechLanguageMode = shouldTranslateKm
+        ? "translate-km"
+        : languageMode;
+
       setSpeechError(null);
       setSpeechErrorSource(null);
       setIsAnalyzingSpeakers(true);
-      setSpeakerProgress("កំពុងវិភាគសំឡេង ប្រុស / ស្រី...");
+      setSpeakerProgress(
+        shouldTranslateKm
+          ? "កំពុងវិភាគ និងបកប្រែសំឡេងដើម → ខ្មែរ..."
+          : "កំពុងវិភាគសំឡេង ប្រុស / ស្រី..."
+      );
       try {
         let segs =
           sourceBlob instanceof File
             ? await analyzeSpeakersInMediaFile(
                 sourceBlob,
-                languageMode,
-                (stage) => setSpeakerProgress(stage)
+                effectiveMode,
+                (stage) => setSpeakerProgress(stage),
+                shouldTranslateKm
               )
-            : await analyzeSpeakersInAudioBlob(sourceBlob, languageMode, 0);
+            : await analyzeSpeakersInAudioBlob(
+                sourceBlob,
+                effectiveMode,
+                0,
+                shouldTranslateKm
+              );
 
         setSpeakerFilter("all");
         if (!textRef.current.trim() && segs.length > 0) {
-          const combined = segs.map((s) => s.text).join(" ").trim();
+          const combined = segs
+            .map((s) =>
+              shouldTranslateKm ? s.translations?.km || s.text : s.text
+            )
+            .join(" ")
+            .trim();
           if (combined) {
             setUndoStack((prev) => [...prev.slice(-29), textRef.current]);
             setText(combined);
           }
         }
 
-        if (
-          segs.length > 0 &&
-          autoTranslateUpload &&
-          selectedTargetLangs.length > 0
-        ) {
+        const extraLangs = shouldTranslateKm
+          ? selectedTargetLangs.filter((c) => c !== "km")
+          : selectedTargetLangs;
+
+        if (segs.length > 0 && autoTranslateUpload && extraLangs.length > 0) {
           setSpeakerProgress("កំពុងបកប្រែឃ្លាតួអង្គដោយស្វ័យប្រវត្តិ...");
           segs = await translateSpeakerSegments(
             segs,
-            selectedTargetLangs,
+            extraLangs,
             (stage) => setSpeakerProgress(stage)
           );
+          const syncedLangs = shouldTranslateKm
+            ? Array.from(new Set(["km", ...extraLangs]))
+            : extraLangs;
           setSpeakerLangView("all");
-          syncCombinedTranslationsFromSegments(segs, selectedTargetLangs);
+          syncCombinedTranslationsFromSegments(segs, syncedLangs);
           setStatusNotice(
-            `បានវិភាគឃ្លា ${segs.length} តួអង្គ និងបកប្រែទៅ ${selectedTargetLangs.length} ភាសាដោយស្វ័យប្រវត្តិ។`
+            shouldTranslateKm
+              ? `បានបកប្រែសំឡេងដើម (${segs.length} ឃ្លា) ទៅជាភាសាខ្មែរ និង ${extraLangs.length} ភាសាទៀតរួចរាល់។`
+              : `បានវិភាគឃ្លា ${segs.length} តួអង្គ និងបកប្រែទៅ ${extraLangs.length} ភាសាដោយស្វ័យប្រវត្តិ។`
+          );
+        } else if (
+          shouldTranslateKm &&
+          segs.some((s) => Boolean(s.translations?.km?.trim()))
+        ) {
+          setSpeakerLangView("all");
+          syncCombinedTranslationsFromSegments(segs, ["km"]);
+          setStatusNotice(
+            `បានបកប្រែសំឡេងដើម (${segs.length} ឃ្លា) ពី "${labelName}" ទៅជាភាសាខ្មែររួចរាល់។`
           );
         } else {
           setStatusNotice(
@@ -840,17 +904,47 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
         attachMediaPreview(wavBlob, "ថតសំឡេងផ្ទាល់ (.wav)");
 
         if (autoAnalyzeSpeakers) {
-          await runSpeakerAnalysisOnSource(wavBlob, "ថតសំឡេងផ្ទាល់ (.wav)");
+          await runSpeakerAnalysisOnSource(
+            wavBlob,
+            "ថតសំឡេងផ្ទាល់ (.wav)",
+            languageMode === "translate-km"
+          );
           return;
         }
 
-        const transcript = await transcribeAudioBlob(wavBlob, languageMode);
+        const res = await transcribeAudioBlobDetailed(wavBlob, languageMode);
+        const transcript = res.transcript;
         if (transcript) {
           handleFinalTranscript(transcript);
-          if (autoTranslateUpload && selectedTargetLangs.length > 0) {
-            await runMultilingualTranslation(transcript, selectedTargetLangs);
+          if (languageMode === "translate-km") {
+            const kmItem: TranslatedOutputItem = {
+              code: "km",
+              languageName: "អក្សរខ្មែរ",
+              translatedText: transcript,
+            };
+            const extraLangs = autoTranslateUpload
+              ? selectedTargetLangs.filter((c) => c !== "km")
+              : [];
+            if (extraLangs.length > 0) {
+              const extra = await translateTranscriptMultilingual(
+                transcript,
+                extraLangs
+              );
+              setTranslations([kmItem, ...extra]);
+            } else {
+              setTranslations([kmItem]);
+            }
+            setStatusNotice(
+              res.detectedLanguage
+                ? `បានបកប្រែសំឡេងដើម (${res.detectedLanguage}) ទៅជាភាសាខ្មែររួចរាល់។`
+                : "បានបកប្រែសំឡេងដើមទៅជាភាសាខ្មែររួចរាល់។"
+            );
+          } else {
+            if (autoTranslateUpload && selectedTargetLangs.length > 0) {
+              await runMultilingualTranslation(transcript, selectedTargetLangs);
+            }
+            setStatusNotice("បានបម្លែងសំឡេងថតទុកជាអក្សរខ្មែររួចរាល់។");
           }
-          setStatusNotice("បានបម្លែងសំឡេងថតទុកជាអក្សរខ្មែររួចរាល់។");
         } else {
           setSpeechError("មិនមានអត្ថបទត្រូវបានរកឃើញក្នុងសំឡេងនេះទេ។");
           setSpeechErrorSource("ai");
@@ -901,40 +995,87 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
     setIsTranscribingClip(true);
     setMediaProgress("កំពុងអានឯកសារ...");
 
+    const isTranslateKmMode = languageMode === "translate-km";
+    let detectedLangLabel: string | undefined;
+
     try {
       let transcript = "";
       if (autoAnalyzeSpeakers) {
         let segs = await analyzeSpeakersInMediaFile(
           file,
           languageMode,
-          (stage) => setMediaProgress(stage)
+          (stage) => setMediaProgress(stage),
+          isTranslateKmMode
         );
         setSpeakerFilter("all");
-        transcript = segs.map((s) => s.text).join(" ").trim();
-        if (
-          segs.length > 0 &&
-          autoTranslateUpload &&
-          selectedTargetLangs.length > 0
-        ) {
+        transcript = segs
+          .map((s) =>
+            isTranslateKmMode ? s.translations?.km || s.text : s.text
+          )
+          .join(" ")
+          .trim();
+
+        const extraLangs = isTranslateKmMode
+          ? selectedTargetLangs.filter((c) => c !== "km")
+          : selectedTargetLangs;
+
+        if (segs.length > 0 && autoTranslateUpload && extraLangs.length > 0) {
           setMediaProgress("កំពុងបកប្រែឃ្លាតួអង្គទៅច្រើនភាសា...");
           segs = await translateSpeakerSegments(
             segs,
-            selectedTargetLangs,
+            extraLangs,
             (stage) => setMediaProgress(stage)
           );
+          const syncedLangs = isTranslateKmMode
+            ? Array.from(new Set(["km", ...extraLangs]))
+            : extraLangs;
           setSpeakerLangView("all");
-          syncCombinedTranslationsFromSegments(segs, selectedTargetLangs);
+          syncCombinedTranslationsFromSegments(segs, syncedLangs);
+        } else if (
+          isTranslateKmMode &&
+          segs.some((s) => Boolean(s.translations?.km?.trim()))
+        ) {
+          setSpeakerLangView("all");
+          syncCombinedTranslationsFromSegments(segs, ["km"]);
         }
         setSpeakerSegments(segs);
       } else {
-        transcript = await transcribeMediaFile(file, languageMode, (stage) =>
-          setMediaProgress(stage)
+        const res = await transcribeMediaFileDetailed(
+          file,
+          languageMode,
+          (stage) => setMediaProgress(stage)
         );
+        transcript = res.transcript;
+        detectedLangLabel = res.detectedLanguage;
       }
 
       if (transcript) {
         handleFinalTranscript(transcript);
-        if (
+        if (!autoAnalyzeSpeakers && isTranslateKmMode) {
+          const kmItem: TranslatedOutputItem = {
+            code: "km",
+            languageName: "អក្សរខ្មែរ",
+            translatedText: transcript,
+          };
+          const extraLangs = autoTranslateUpload
+            ? selectedTargetLangs.filter((c) => c !== "km")
+            : [];
+          if (extraLangs.length > 0) {
+            setMediaProgress("កំពុងបកប្រែទៅច្រើនភាសា...");
+            const extra = await translateTranscriptMultilingual(
+              transcript,
+              extraLangs
+            );
+            setTranslations([kmItem, ...extra]);
+          } else {
+            setTranslations([kmItem]);
+          }
+          setStatusNotice(
+            detectedLangLabel
+              ? `បានបកប្រែសំឡេងដើម (${detectedLangLabel}) ពី "${file.name}" ទៅជាភាសាខ្មែររួចរាល់។`
+              : `បានបកប្រែសំឡេងដើមពី "${file.name}" ទៅជាភាសាខ្មែររួចរាល់។`
+          );
+        } else if (
           !autoAnalyzeSpeakers &&
           autoTranslateUpload &&
           selectedTargetLangs.length > 0
@@ -944,7 +1085,9 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
         } else {
           setStatusNotice(
             autoAnalyzeSpeakers
-              ? `បានវិភាគសំឡេង ប្រុស / ស្រី ពី "${file.name}" រួចរាល់។`
+              ? isTranslateKmMode
+                ? `បានវិភាគ និងបកប្រែសំឡេងដើមពី "${file.name}" ទៅជាភាសាខ្មែររួចរាល់។`
+                : `បានវិភាគសំឡេង ប្រុស / ស្រី ពី "${file.name}" រួចរាល់។`
               : `បានបម្លែងសំឡេងពី "${file.name}" រួចរាល់។`
           );
         }
@@ -975,6 +1118,20 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
     }
     attachMediaPreview(file, file.name);
     await runSpeakerAnalysisOnSource(file, file.name);
+  };
+
+  const handleUploadTranslateToKhmer = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.size < 128) {
+      setSpeechError("ឯកសារនេះទទេ ឬមានទំហំតូចពេកមិនអាចបកប្រែបានទេ។");
+      return;
+    }
+    attachMediaPreview(file, file.name);
+    await runSpeakerAnalysisOnSource(file, file.name, true);
   };
 
   const handlePlaySpeakerSegment = (seg: SpeakerSegment) => {
@@ -1487,7 +1644,13 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
   }, [recentDocs, docSearchQuery]);
 
   const engineLabel =
-    engineMode === "browser" ? "Google Voice (km-KH)" : "Gemini Live AI";
+    engineMode === "browser"
+      ? languageMode === "translate-km"
+        ? "Google Voice → ខ្មែរ"
+        : "Google Voice (km-KH)"
+      : languageMode === "translate-km"
+      ? "Gemini Live → ខ្មែរ"
+      : "Gemini Live AI";
 
   return (
     <div className="space-y-5">
@@ -1618,6 +1781,13 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
                     onChange={handleUploadForSpeakerAnalysis}
                     className="hidden"
                   />
+                  <input
+                    ref={translateSpeakerFileInputRef}
+                    type="file"
+                    accept="audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4a,.mov,.mp3,.wav,.ogg,.aac,.flac"
+                    onChange={handleUploadTranslateToKhmer}
+                    className="hidden"
+                  />
                   {lastMediaSource ? (
                     <button
                       type="button"
@@ -1640,6 +1810,27 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
                         : "វិភាគពីឯកសារបច្ចុប្បន្ន"}
                     </button>
                   ) : null}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (lastMediaSource) {
+                        void runSpeakerAnalysisOnSource(
+                          lastMediaSource.blob,
+                          lastMediaSource.name,
+                          true
+                        );
+                      } else {
+                        translateSpeakerFileInputRef.current?.click();
+                      }
+                    }}
+                    disabled={isAnalyzingSpeakers || isTranscribingClip}
+                    title="វិភាគសំឡេងនិយាយភាសាបរទេស ហើយបកប្រែជាភាសាខ្មែរតាមឃ្លា និងតួអង្គ"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Languages className="h-3.5 w-3.5" />
+                    បកប្រែសំឡេងដើម → ខ្មែរ
+                  </button>
 
                   <button
                     type="button"
@@ -1803,7 +1994,7 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
                                     : "text-slate-600 hover:text-slate-900"
                                 }`}
                               >
-                                ខ្មែរ + បកប្រែ
+                                ដើម + បកប្រែ
                               </button>
                               <button
                                 type="button"
@@ -1814,7 +2005,7 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
                                     : "text-slate-600 hover:text-slate-900"
                                 }`}
                               >
-                                ខ្មែរដើម
+                                អត្ថបទដើម
                               </button>
                               {availableLangCodes.map((code) => {
                                 const meta = TARGET_TRANSLATION_LANGUAGES.find(
@@ -2178,6 +2369,25 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
                   <Upload className="h-3.5 w-3.5" />
                   បញ្ចូល MP4 / សំឡេង
                 </button>
+
+                <button
+                  type="button"
+                  aria-pressed={languageMode === "translate-km"}
+                  onClick={() =>
+                    setLanguageMode((prev) =>
+                      prev === "translate-km" ? "km" : "translate-km"
+                    )
+                  }
+                  title="បើកការបកប្រែសំឡេងដើមគ្រប់ភាសា (អង់គ្លេស ចិន ថៃ...) ទៅជាអក្សរខ្មែរដោយស្វ័យប្រវត្តិ"
+                  className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    languageMode === "translate-km"
+                      ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <Languages className="h-3.5 w-3.5" />
+                  សំឡេងដើម → ខ្មែរ
+                </button>
               </div>
 
               <button
@@ -2480,6 +2690,24 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
                               <Download className="h-3 w-3" />
                               VTT
                             </button>
+                            {item.code === "km" && item.translatedText.trim() ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUndoStack((prev) => [
+                                    ...prev.slice(-29),
+                                    textRef.current,
+                                  ]);
+                                  setText(item.translatedText.trim());
+                                  setStatusNotice(
+                                    "បានដាក់អក្សរខ្មែរចូលទៅក្នុងផ្ទាំងសរសេររួចរាល់។"
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                              >
+                                ដាក់ចូលផ្ទាំងសរសេរ
+                              </button>
+                            ) : null}
                             {connectedDoc ? (
                               <button
                                 type="button"
@@ -2693,9 +2921,17 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
                     }
                     className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
                   >
+                    <option value="translate-km">
+                      សំឡេងដើមគ្រប់ភាសា → បកប្រែជាខ្មែរ
+                    </option>
                     <option value="km">ភាសាខ្មែរសុទ្ធ (km-KH)</option>
                     <option value="auto">ខ្មែរ + អង់គ្លេស (លាយគ្នា)</option>
                   </select>
+                  {languageMode === "translate-km" ? (
+                    <p className="mt-1.5 text-xs leading-relaxed text-emerald-700">
+                      កំពុងបើកការបកប្រែសំឡេងដើមគ្រប់ភាសា (អង់គ្លេស ចិន ថៃ វៀតណាម...) ទៅជាអក្សរខ្មែរ។
+                    </p>
+                  ) : null}
                 </div>
 
                 <label className="flex cursor-pointer items-center justify-between gap-3">

@@ -53,7 +53,7 @@ const NAV_ITEMS: {
   },
   {
     id: "voice-typing",
-    label: "វាយអត្ថបទដោយសំឡេង",
+    label: "Khmer Voice Typing",
     sublabel: "Live · Translate · Docs",
     icon: Mic,
   },
