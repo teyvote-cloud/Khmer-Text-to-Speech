@@ -1,0 +1,10 @@
+{
+  "name": "Remix ApsaraVox Studio",
+  "description": "Unified Khmer Text-to-Speech, Voice Cloning, and FFmpeg Video Pipeline merging Apsara TTS (23 voices) with VoxCPM2 (48 kHz local synthesis \u0026 storyboard video assembly).",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

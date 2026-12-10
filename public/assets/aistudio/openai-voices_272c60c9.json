@@ -1,0 +1,192 @@
+{
+  "provider": "Kiri TTS",
+  "baseURL": "https://api.kiritts.com/v1",
+  "model": "kiritts",
+  "defaultFormat": "mp3",
+  "voices": [
+    {
+      "id": "Maly",
+      "catalogId": "91",
+      "language": "Khmer",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Maly.mp3"
+    },
+    {
+      "id": "Arun",
+      "catalogId": "93",
+      "language": "Khmer",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Arun.mp3"
+    },
+    {
+      "id": "Bora",
+      "catalogId": "94",
+      "language": "Khmer",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Bora.mp3"
+    },
+    {
+      "id": "Borey",
+      "catalogId": "36",
+      "language": "Khmer",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Borey.mp3"
+    },
+    {
+      "id": "Bosba",
+      "catalogId": "40",
+      "language": "Khmer",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Bosba.mp3"
+    },
+    {
+      "id": "Chanda",
+      "catalogId": "95",
+      "language": "Khmer",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Chanda.mp3"
+    },
+    {
+      "id": "Dara",
+      "catalogId": "16985",
+      "language": "Khmer",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Dara.mp3"
+    },
+    {
+      "id": "Emma",
+      "catalogId": "18355",
+      "language": "English",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Emma.mp3"
+    },
+    {
+      "id": "Ethan",
+      "catalogId": "18353",
+      "language": "English",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Ethan.mp3"
+    },
+    {
+      "id": "James",
+      "catalogId": "18354",
+      "language": "English",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "James.mp3"
+    },
+    {
+      "id": "Mey",
+      "catalogId": "16987",
+      "language": "Khmer",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Mey.wav"
+    },
+    {
+      "id": "Neary",
+      "catalogId": "90",
+      "language": "Khmer",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Neary.mp3"
+    },
+    {
+      "id": "Nita",
+      "catalogId": "12966",
+      "language": "Khmer",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Nita.wav"
+    },
+    {
+      "id": "Olivia",
+      "catalogId": "18356",
+      "language": "English",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Olivia.mp3"
+    },
+    {
+      "id": "Oudom",
+      "catalogId": "89",
+      "language": "Khmer",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Oudom.mp3"
+    },
+    {
+      "id": "Phanin",
+      "catalogId": "88",
+      "language": "Khmer",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Phanin.mp3"
+    },
+    {
+      "id": "Rithy",
+      "catalogId": "87",
+      "language": "Khmer",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Rithy.mp3"
+    },
+    {
+      "id": "Seth",
+      "catalogId": "16989",
+      "language": "Khmer",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Seth.wav"
+    },
+    {
+      "id": "Setha",
+      "catalogId": "86",
+      "language": "Khmer",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Setha.mp3"
+    },
+    {
+      "id": "Soklin",
+      "catalogId": "16991",
+      "language": "Khmer",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Soklin.wav"
+    },
+    {
+      "id": "Sophon",
+      "catalogId": "16993",
+      "language": "Khmer",
+      "gender": "male",
+      "category": "Standard",
+      "defaultSampleFile": "Sophon.wav"
+    },
+    {
+      "id": "Sota",
+      "catalogId": "16994",
+      "language": "Khmer",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Sota.wav"
+    },
+    {
+      "id": "Theary",
+      "catalogId": "85",
+      "language": "Khmer",
+      "gender": "female",
+      "category": "Standard",
+      "defaultSampleFile": "Theary.mp3"
+    }
+  ]
+}

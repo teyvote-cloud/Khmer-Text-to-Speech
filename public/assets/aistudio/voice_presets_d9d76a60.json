@@ -1,0 +1,22 @@
+{
+  "news_anchor": {
+    "style": "Clear, confident, articulate broadcast narrator, medium-steady pace, neutral studio tone",
+    "cfg_value": 2.0,
+    "inference_timesteps": 10
+  },
+  "storyteller": {
+    "style": "Warm, expressive, gentle storytelling voice, natural pauses, engaging tone",
+    "cfg_value": 2.2,
+    "inference_timesteps": 12
+  },
+  "short_reel": {
+    "style": "Energetic, youthful, crisp social media presenter, slightly faster upbeat pace",
+    "cfg_value": 2.0,
+    "inference_timesteps": 10
+  },
+  "teacher": {
+    "style": "Calm, patient, encouraging educator voice, clear pronunciation, measured pace",
+    "cfg_value": 2.0,
+    "inference_timesteps": 10
+  }
+}

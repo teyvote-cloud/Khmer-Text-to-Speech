@@ -1,0 +1,26 @@
+{
+  "title": "AI Khmer Demo Video",
+  "resolution": "1920x1080",
+  "fps": 30,
+  "model": "openbmb/VoxCPM2",
+  "default_preset": "teacher",
+  "bgm_path": "",
+  "bgm_volume": 0.12,
+  "burn_subtitles": false,
+  "scenes": [
+    {
+      "id": "scene_01",
+      "media": "assets/slide1.png",
+      "text": "សួស្តីអ្នកទាំងអស់គ្នា! ថ្ងៃនេះយើងនឹងស្វែងយល់ពីរបៀបប្រើប្រាស់បញ្ញាសិប្បនិម្មិតសម្រាប់ផលិតវីដេអូ។",
+      "preset": "short_reel",
+      "pause_ms": 350,
+      "ken_burns": true
+    },
+    {
+      "id": "scene_02",
+      "media": "assets/clip2.mp4",
+      "text": "ជាមួយ VoxCPM2 យើងអាចបម្លែងអក្សរខ្មែរទៅជាសម្លេងធម្មជាតិ លើកុំព្យូទ័រផ្ទាល់ ដោយឥតគិតថ្លៃ API។",
+      "pause_ms": 400
+    }
+  ]
+}
