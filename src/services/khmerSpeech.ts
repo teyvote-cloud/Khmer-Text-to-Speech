@@ -926,10 +926,10 @@ export async function translateSpeakerSegments(
 
 export function formatTimestampSec(seconds: number): string {
   const safe = Math.max(0, seconds);
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  const wholeSecs = Math.floor(secs);
-  const tenths = Math.floor((secs - wholeSecs) * 10);
+  const totalTenths = Math.round(safe * 10);
+  const mins = Math.floor(totalTenths / 600);
+  const wholeSecs = Math.floor((totalTenths % 600) / 10);
+  const tenths = totalTenths % 10;
   return `${String(mins).padStart(2, "0")}:${String(wholeSecs).padStart(
     2,
     "0"
@@ -969,11 +969,12 @@ export function formatDiarizedScript(
 }
 
 function toSrtTime(seconds: number): string {
-  const safe = Math.max(0, seconds);
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = Math.floor(safe % 60);
-  const ms = Math.round((safe - Math.floor(safe)) * 1000);
+  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const totalMs = Math.round(safe * 1000);
+  const hrs = Math.floor(totalMs / 3600000);
+  const mins = Math.floor((totalMs % 3600000) / 60000);
+  const secs = Math.floor((totalMs % 60000) / 1000);
+  const ms = totalMs % 1000;
   return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(
     2,
     "0"

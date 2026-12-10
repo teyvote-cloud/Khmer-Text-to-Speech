@@ -75,6 +75,16 @@ import {
   KHMER_VOICE_COMMANDS,
   processKhmerVoiceText,
 } from "../utils/khmerVoiceCommands";
+import {
+  buildSpeakerTranslationFilename,
+  buildTranslationSubtitleFilename,
+  formatSpeakerTranslationsSubtitle,
+  formatSpeakerTranslationsTxt,
+  formatTranslatedItemsSubtitle,
+  hasTranslatedSpeakerSegments,
+  type SpeakerTranslationExportMode,
+  type SubtitleExportFormat,
+} from "../utils/speakerBridge";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { GoogleSignInButton } from "./GoogleSignInButton";
 import { LiveAudioMeter } from "./LiveAudioMeter";
@@ -589,27 +599,89 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
     window.setTimeout(() => setCopiedLangCode(null), 1800);
   };
 
+  const downloadTextFile = useCallback((filename: string, content: string) => {
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const translationLangLabels = useMemo(
+    () =>
+      Object.fromEntries(
+        TARGET_TRANSLATION_LANGUAGES.map((l) => [
+          l.code,
+          `${l.labelKh} (${l.nativeLabel})`,
+        ])
+      ),
+    []
+  );
+
   const handleDownloadTranslations = () => {
     if (translations.length === 0) return;
     const sections = [
       `=== អត្ថបទដើម (${docTitle}) ===\n${text}`,
       ...translations.map((t) => {
-        const meta = TARGET_TRANSLATION_LANGUAGES.find(
-          (l) => l.code === t.code
-        );
-        const label = meta ? `${meta.labelKh} (${meta.nativeLabel})` : t.languageName;
+        const label = translationLangLabels[t.code] || t.languageName;
         return `=== ${label} ===\n${t.translatedText}`;
       }),
     ];
-    const blob = new Blob([sections.join("\n\n")], {
-      type: "text/plain;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${docTitle || "khmer-translations"}-multilingual.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadTextFile(
+      `${docTitle || "khmer-translations"}-multilingual.txt`,
+      sections.join("\n\n")
+    );
+  };
+
+  const handleDownloadTranslationsSubtitle = (
+    format: SubtitleExportFormat,
+    singleItem?: TranslatedOutputItem
+  ) => {
+    const itemsToExport = singleItem ? [singleItem] : translations;
+    if (itemsToExport.length === 0) return;
+
+    const targetCode = singleItem
+      ? singleItem.code
+      : itemsToExport.length === 1
+      ? itemsToExport[0].code
+      : "all";
+
+    let content = "";
+    if (
+      speakerSegments.length > 0 &&
+      hasTranslatedSpeakerSegments(speakerSegments) &&
+      (targetCode === "all" ||
+        speakerSegments.some((s) => Boolean(s.translations?.[targetCode]?.trim())))
+    ) {
+      const filtered = speakerSegments.filter((s) =>
+        speakerFilter === "all" ? true : s.gender === speakerFilter
+      );
+      if (filtered.length > 0) {
+        content = formatSpeakerTranslationsSubtitle(filtered, {
+          format,
+          langView: targetCode,
+          languageLabels: translationLangLabels,
+        });
+      }
+    }
+
+    if (!content.trim()) {
+      content = formatTranslatedItemsSubtitle(itemsToExport, {
+        format,
+        languageLabels: translationLangLabels,
+      });
+    }
+
+    if (!content.trim()) return;
+    downloadTextFile(
+      buildTranslationSubtitleFilename(docTitle, targetCode, format),
+      content
+    );
+    setStatusNotice(
+      `បានទាញយកអត្ថបទបកប្រែជា .${format.toUpperCase()} រួចរាល់។`
+    );
   };
 
   const syncCombinedTranslationsFromSegments = useCallback(
@@ -945,6 +1017,119 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
     a.download = `${docTitle || "khmer-speakers"}.srt`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const triggerSpeakerTxtDownload = useCallback(
+    (
+      segmentsToExport: SpeakerSegment[],
+      langView: string,
+      mode: SpeakerTranslationExportMode
+    ) => {
+      const content = formatSpeakerTranslationsTxt(segmentsToExport, {
+        langView,
+        mode,
+        languageLabels: translationLangLabels,
+      });
+      if (!content.trim()) return;
+      downloadTextFile(
+        buildSpeakerTranslationFilename(docTitle, langView, mode),
+        content
+      );
+      setStatusNotice(
+        mode === "plain"
+          ? "បានទាញយកអត្ថបទបកប្រែសុទ្ធ (.TXT) ពីការវិភាគតួអង្គរួចរាល់។"
+          : "បានទាញយកអត្ថបទបកប្រែតាមឃ្លា និងវិនាទី (.TXT) រួចរាល់។"
+      );
+    },
+    [docTitle, downloadTextFile, translationLangLabels]
+  );
+
+  const ensureTranslatedSpeakerSegments = async (): Promise<{
+    segments: SpeakerSegment[];
+    langView: string;
+  } | null> => {
+    if (speakerSegments.length === 0) return null;
+    let sourceSegments = speakerSegments;
+    let exportLangView = speakerLangView;
+
+    if (!hasTranslatedSpeakerSegments(sourceSegments)) {
+      if (selectedTargetLangs.length === 0) {
+        setSpeechError("សូមជ្រើសរើសយ៉ាងហោចណាស់ ១ ភាសាសម្រាប់បកប្រែ។");
+        return null;
+      }
+      setSpeechError(null);
+      setSpeechErrorSource(null);
+      setIsTranslatingSpeakers(true);
+      setSpeakerProgress("កំពុងបកប្រែឃ្លាតួអង្គដើម្បីទាញយក...");
+      try {
+        sourceSegments = await translateSpeakerSegments(
+          speakerSegments,
+          selectedTargetLangs,
+          (stage) => setSpeakerProgress(stage)
+        );
+        setSpeakerSegments(sourceSegments);
+        setSpeakerLangView("all");
+        exportLangView = "all";
+        syncCombinedTranslationsFromSegments(
+          sourceSegments,
+          selectedTargetLangs
+        );
+      } catch (err) {
+        setSpeechError(
+          err instanceof Error
+            ? err.message
+            : "មិនអាចបកប្រែឃ្លាសំឡេងតួអង្គបានទេ។"
+        );
+        setSpeechErrorSource("ai");
+        return null;
+      } finally {
+        setIsTranslatingSpeakers(false);
+        setSpeakerProgress(null);
+      }
+    }
+
+    return { segments: sourceSegments, langView: exportLangView };
+  };
+
+  const handleDownloadSpeakerTranslations = async (
+    mode: SpeakerTranslationExportMode
+  ) => {
+    const resolved = await ensureTranslatedSpeakerSegments();
+    if (!resolved) return;
+
+    const filtered = resolved.segments.filter((s) =>
+      speakerFilter === "all" ? true : s.gender === speakerFilter
+    );
+    if (filtered.length === 0) return;
+
+    triggerSpeakerTxtDownload(filtered, resolved.langView, mode);
+  };
+
+  const handleDownloadSpeakerSubtitle = async (
+    format: SubtitleExportFormat
+  ) => {
+    const resolved = await ensureTranslatedSpeakerSegments();
+    if (!resolved) return;
+
+    const filtered = resolved.segments.filter((s) =>
+      speakerFilter === "all" ? true : s.gender === speakerFilter
+    );
+    if (filtered.length === 0) return;
+
+    const subtitleContent = formatSpeakerTranslationsSubtitle(filtered, {
+      format,
+      langView: resolved.langView,
+      languageLabels: translationLangLabels,
+    });
+    if (!subtitleContent.trim()) return;
+
+    downloadTextFile(
+      buildTranslationSubtitleFilename(docTitle, resolved.langView, format),
+      subtitleContent
+    );
+    setStatusNotice(
+      `បានទាញយកអត្ថបទបកប្រែជា .${format.toUpperCase()} តាមវិនាទីតួអង្គរួចរាល់។`
+    );
   };
 
   const handleInsertDiarizedToEditor = () => {
@@ -1411,393 +1596,9 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
       {activeTab === "studio" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Primary Editor Column */}
-          <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            {/* Document Title + Live Status Header */}
-            <div className="border-b border-slate-200 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <input
-                type="text"
-                value={docTitle}
-                onChange={(e) => setDocTitle(e.target.value)}
-                aria-label="ចំណងជើងឯកសារ"
-                placeholder="ចំណងជើងឯកសារ..."
-                className="w-full sm:max-w-sm border-b border-transparent bg-transparent text-base font-semibold text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
-              />
-
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 tabular-nums">
-                <span className="font-medium text-slate-700">{engineLabel}</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {listenStatus === "listening"
-                    ? `កំពុងស្តាប់ ${formatDuration(elapsedSeconds)}`
-                    : listenStatus === "connecting"
-                    ? "កំពុងភ្ជាប់..."
-                    : "ត្រៀមស្តាប់"}
-                </span>
-                {connectedDoc ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-medium text-blue-700">
-                      {isSyncingDoc
-                        ? "កំពុងផ្ញើទៅ Doc..."
-                        : `Doc: ${connectedDoc.title}`}
-                    </span>
-                  </>
-                ) : null}
-              </div>
-            </div>
-
-            {/* Live Microphone Control Strip */}
-            <div className="border-b border-slate-100 bg-slate-50/70 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={toggleLiveDictation}
-                  className={`inline-flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0 ${
-                    listenStatus === "listening" || listenStatus === "connecting"
-                      ? "bg-red-600 hover:bg-red-700"
-                      : "bg-blue-700 hover:bg-blue-800"
-                  }`}
-                >
-                  {listenStatus === "listening" ||
-                  listenStatus === "connecting" ? (
-                    <>
-                      <MicOff className="h-4 w-4" />
-                      <span>ឈប់ស្តាប់</span>
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="h-4 w-4" />
-                      <span>ចាប់ផ្តើមនិយាយ</span>
-                    </>
-                  )}
-                </button>
-
-                <LiveAudioMeter
-                  level={audioLevel}
-                  active={listenStatus === "listening"}
-                />
-
-                <button
-                  type="button"
-                  onClick={handleToggleClipRecord}
-                  disabled={isTranscribingClip}
-                  title="ថតសំឡេងមួយភ្លែត ហើយឱ្យ AI បម្លែងជាអក្សរខ្មែរច្បាស់លាស់"
-                  className={`inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    isRecordingClip
-                      ? "border-red-300 bg-red-50 text-red-700 hover:bg-red-100"
-                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                  } disabled:opacity-50`}
-                >
-                  <Mic className="h-3.5 w-3.5" />
-                  {isTranscribingClip
-                    ? mediaProgress || "កំពុងបម្លែង..."
-                    : isRecordingClip
-                    ? "ឈប់ថត និងបម្លែង"
-                    : "ថតសំឡេង AI"}
-                </button>
-
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4a,.mov,.mp3,.wav,.ogg,.aac,.flac"
-                  onChange={handleUploadAudioFile}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={isTranscribingClip || isRecordingClip}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  បញ្ចូល MP4 / សំឡេង
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={handlePolishText}
-                disabled={isPolishing || !text.trim()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-blue-700" />
-                {isPolishing ? "កំពុងសម្រួល..." : "សម្រួលអក្ខរាវិរុទ្ធ AI"}
-              </button>
-            </div>
-
-            {/* Live Interim Caption Bar */}
-            {interimText ? (
-              <div className="border-b border-blue-100 bg-blue-50/70 px-5 py-2 text-xs text-blue-900">
-                <span className="font-medium text-blue-700">កំពុងស្តាប់៖ </span>
-                <span className="khmer-prose">{interimText}</span>
-              </div>
-            ) : null}
-
-            {/* Primary Khmer Editor */}
-            <div className="px-5 py-4">
-              <textarea
-                ref={textareaRef}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder="ចុចប៊ូតុង «ចាប់ផ្តើមនិយាយ» ហើយនិយាយភាសាខ្មែរ... អត្ថបទនឹងលេចឡើងនៅទីនេះដោយស្វ័យប្រវត្តិ។ អ្នកក៏អាចវាយបន្ថែម ឬកែសម្រួលដោយផ្ទាល់បានដែរ។"
-                rows={12}
-                className="min-h-[300px] w-full resize-y border-0 bg-transparent text-base text-slate-900 placeholder:text-slate-400 focus:outline-none khmer-prose"
-              />
-            </div>
-
-            {/* Quick Punctuation & Editor Action Bar */}
-            <div className="border-t border-slate-100 bg-slate-50/60 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {QUICK_PUNCTUATION.map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    title={item.title}
-                    onClick={() => handleInsertPunctuation(item.value)}
-                    className="inline-flex h-8 min-w-8 items-center justify-center rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
-                  >
-                    {item.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={handleUndo}
-                  disabled={undoStack.length === 0}
-                  className="ml-1 inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  ថយក្រោយ
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConfirmState({
-                      type: "clear-editor",
-                      title: "សម្អាតអត្ថបទទាំងអស់?",
-                      description:
-                        "អត្ថបទនៅក្នុងផ្ទាំងសរសេរនឹងត្រូវសម្អាត (អ្នកអាចចុច «ថយក្រោយ» ដើម្បីទាញមកវិញបាន)។",
-                      confirmLabel: "សម្អាតអត្ថបទ",
-                      tone: "danger",
-                    })
-                  }
-                  disabled={!text}
-                  className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-40 whitespace-nowrap shrink-0"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  សម្អាត
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-slate-500">
-                <span>{stats.words} ពាក្យ</span>
-                <span aria-hidden="true">·</span>
-                <span>{stats.chars} តួអក្សរ</span>
-                <span aria-hidden="true">·</span>
-                <span>{stats.lines} បន្ទាត់</span>
-              </div>
-            </div>
-
-            {/* Output & Google Docs Actions Footer */}
-            <div className="border-t border-slate-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopyText}
-                  disabled={!text}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
-                >
-                  {copiedFeedback ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      បានចម្លង
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      ចម្លងអត្ថបទ
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleDownloadTxt}
-                  disabled={!text}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  ទាញយក .TXT
-                </button>
-
-                <button
-                  type="button"
-                  onClick={saveCurrentToHistory}
-                  disabled={!text.trim()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
-                >
-                  <History className="h-3.5 w-3.5" />
-                  រក្សាទុកជាព្រាង
-                </button>
-              </div>
-
-              {connectedDoc ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={requestAppendToGoogleDoc}
-                    disabled={!text.trim() || isSyncingDoc}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:opacity-40 whitespace-nowrap shrink-0"
-                  >
-                    <FileText className="h-3.5 w-3.5" />
-                    បញ្ជូនបន្ថែមទៅ Google Doc
-                  </button>
-                  <button
-                    type="button"
-                    onClick={requestReplaceGoogleDoc}
-                    disabled={isSyncingDoc}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
-                  >
-                    ជំនួសអត្ថបទក្នុង Doc
-                  </button>
-                </div>
-              ) : null}
-            </div>
-
-            {/* Multilingual Speech Translation Section */}
-            <div className="border-t border-slate-200 bg-slate-50/50 px-5 py-5">
-              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-                <div>
-                  <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                    <Languages className="h-4 w-4 text-blue-700" />
-                    បកប្រែសំឡេងទៅជាច្រើនភាសា
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    ជ្រើសរើសភាសាគោលដៅ រួចចុចបកប្រែដើម្បីបង្កើតអត្ថបទច្រើនភាសាពីសំឡេងរបស់អ្នក។
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {translations.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={handleDownloadTranslations}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      ទាញយកការបកប្រែ
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => runMultilingualTranslation(text)}
-                    disabled={
-                      isTranslating ||
-                      !text.trim() ||
-                      selectedTargetLangs.length === 0
-                    }
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-4 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-                  >
-                    <Languages className="h-3.5 w-3.5" />
-                    {isTranslating
-                      ? "កំពុងបកប្រែ..."
-                      : `បកប្រែទៅ ${selectedTargetLangs.length} ភាសា`}
-                  </button>
-                </div>
-              </div>
-
-              <div
-                className="mt-3 flex flex-wrap gap-1.5"
-                role="group"
-                aria-label="ជ្រើសរើសភាសាគោលដៅសម្រាប់បកប្រែ"
-              >
-                {TARGET_TRANSLATION_LANGUAGES.map((lang) => {
-                  const selected = selectedTargetLangs.includes(lang.code);
-                  return (
-                    <button
-                      key={lang.code}
-                      type="button"
-                      onClick={() => toggleTargetLang(lang.code)}
-                      aria-pressed={selected}
-                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                        selected
-                          ? "border-blue-700 bg-blue-700 text-white"
-                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                      }`}
-                    >
-                      {lang.labelKh} · {lang.nativeLabel}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {translations.length > 0 ? (
-                <div className="mt-4 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
-                  {translations.map((item) => {
-                    const meta = TARGET_TRANSLATION_LANGUAGES.find(
-                      (l) => l.code === item.code
-                    );
-                    const displayLabel = meta
-                      ? `${meta.labelKh} (${meta.nativeLabel})`
-                      : item.languageName;
-
-                    return (
-                      <div key={item.code} className="p-4">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-900">
-                            {displayLabel}
-                          </span>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopyTranslation(
-                                  item.code,
-                                  item.translatedText
-                                )
-                              }
-                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-                            >
-                              {copiedLangCode === item.code ? (
-                                <>
-                                  <Check className="h-3 w-3 text-emerald-600" />
-                                  បានចម្លង
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="h-3 w-3" />
-                                  ចម្លង
-                                </>
-                              )}
-                            </button>
-                            {connectedDoc ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  requestAppendTranslationToDoc(
-                                    displayLabel,
-                                    item.translatedText
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap shrink-0"
-                              >
-                                <FileText className="h-3 w-3" />
-                                បញ្ចូលទៅ Google Doc
-                              </button>
-                            ) : null}
-                          </div>
-                        </div>
-                        <div className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-800 khmer-prose">
-                          {item.translatedText}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
-            </div>
-
+          <div className="lg:col-span-8 space-y-5">
             {/* Speaker Gender & Timestamp Analysis + Storyboard Bridge Section */}
-            <div className="border-t border-slate-200 px-5 py-5">
+            <section className="rounded-xl border border-slate-200 bg-white px-5 py-5">
               <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                 <div>
                   <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -2078,12 +1879,82 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={handleDownloadDiarizedSrt}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                            onClick={() =>
+                              void handleDownloadSpeakerTranslations(
+                                "timestamped"
+                              )
+                            }
+                            disabled={
+                              isTranslatingSpeakers ||
+                              isAnalyzingSpeakers ||
+                              filteredSegments.length === 0
+                            }
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-700 px-3 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0"
                           >
                             <Download className="h-3.5 w-3.5" />
-                            ទាញយក .SRT
+                            {isTranslatingSpeakers
+                              ? "កំពុងរៀបចំ..."
+                              : "ទាញយកអត្ថបទបកប្រែ (.TXT)"}
                           </button>
+                          {availableLangCodes.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleDownloadSpeakerTranslations("plain")
+                              }
+                              disabled={
+                                isTranslatingSpeakers ||
+                                isAnalyzingSpeakers ||
+                                filteredSegments.length === 0
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              ទាញយកបកប្រែសុទ្ធ (.TXT)
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleDownloadSpeakerSubtitle("srt")
+                            }
+                            disabled={
+                              isTranslatingSpeakers ||
+                              isAnalyzingSpeakers ||
+                              filteredSegments.length === 0
+                            }
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            ទាញយកបកប្រែ .SRT
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleDownloadSpeakerSubtitle("vtt")
+                            }
+                            disabled={
+                              isTranslatingSpeakers ||
+                              isAnalyzingSpeakers ||
+                              filteredSegments.length === 0
+                            }
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            ទាញយកបកប្រែ .VTT
+                          </button>
+                          {(availableLangCodes.length === 0 ||
+                            speakerLangView === "original") && (
+                            <button
+                              type="button"
+                              onClick={handleDownloadDiarizedSrt}
+                              disabled={filteredSegments.length === 0}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              ទាញយកដើម .SRT
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -2204,11 +2075,438 @@ export const KhmerVoiceTypingView: React.FC<KhmerVoiceTypingViewProps> = ({
                   );
                 })()
               ) : null}
+            </section>
+
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            {/* Document Title + Live Status Header */}
+            <div className="border-b border-slate-200 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <input
+                type="text"
+                value={docTitle}
+                onChange={(e) => setDocTitle(e.target.value)}
+                aria-label="ចំណងជើងឯកសារ"
+                placeholder="ចំណងជើងឯកសារ..."
+                className="w-full sm:max-w-sm border-b border-transparent bg-transparent text-base font-semibold text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              />
+
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 tabular-nums">
+                <span className="font-medium text-slate-700">{engineLabel}</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {listenStatus === "listening"
+                    ? `កំពុងស្តាប់ ${formatDuration(elapsedSeconds)}`
+                    : listenStatus === "connecting"
+                    ? "កំពុងភ្ជាប់..."
+                    : "ត្រៀមស្តាប់"}
+                </span>
+                {connectedDoc ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-medium text-blue-700">
+                      {isSyncingDoc
+                        ? "កំពុងផ្ញើទៅ Doc..."
+                        : `Doc: ${connectedDoc.title}`}
+                    </span>
+                  </>
+                ) : null}
+              </div>
+            </div>
+
+            {/* Live Microphone Control Strip */}
+            <div className="border-b border-slate-100 bg-slate-50/70 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={toggleLiveDictation}
+                  className={`inline-flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0 ${
+                    listenStatus === "listening" || listenStatus === "connecting"
+                      ? "bg-red-600 hover:bg-red-700"
+                      : "bg-blue-700 hover:bg-blue-800"
+                  }`}
+                >
+                  {listenStatus === "listening" ||
+                  listenStatus === "connecting" ? (
+                    <>
+                      <MicOff className="h-4 w-4" />
+                      <span>ឈប់ស្តាប់</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="h-4 w-4" />
+                      <span>ចាប់ផ្តើមនិយាយ</span>
+                    </>
+                  )}
+                </button>
+
+                <LiveAudioMeter
+                  level={audioLevel}
+                  active={listenStatus === "listening"}
+                />
+
+                <button
+                  type="button"
+                  onClick={handleToggleClipRecord}
+                  disabled={isTranscribingClip}
+                  title="ថតសំឡេងមួយភ្លែត ហើយឱ្យ AI បម្លែងជាអក្សរខ្មែរច្បាស់លាស់"
+                  className={`inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    isRecordingClip
+                      ? "border-red-300 bg-red-50 text-red-700 hover:bg-red-100"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  } disabled:opacity-50`}
+                >
+                  <Mic className="h-3.5 w-3.5" />
+                  {isTranscribingClip
+                    ? mediaProgress || "កំពុងបម្លែង..."
+                    : isRecordingClip
+                    ? "ឈប់ថត និងបម្លែង"
+                    : "ថតសំឡេង AI"}
+                </button>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4a,.mov,.mp3,.wav,.ogg,.aac,.flac"
+                  onChange={handleUploadAudioFile}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isTranscribingClip || isRecordingClip}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  បញ្ចូល MP4 / សំឡេង
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handlePolishText}
+                disabled={isPolishing || !text.trim()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-blue-700" />
+                {isPolishing ? "កំពុងសម្រួល..." : "សម្រួលអក្ខរាវិរុទ្ធ AI"}
+              </button>
+            </div>
+
+            {/* Live Interim Caption Bar */}
+            {interimText ? (
+              <div className="border-b border-blue-100 bg-blue-50/70 px-5 py-2 text-xs text-blue-900">
+                <span className="font-medium text-blue-700">កំពុងស្តាប់៖ </span>
+                <span className="khmer-prose">{interimText}</span>
+              </div>
+            ) : null}
+
+            {/* Primary Khmer Editor */}
+            <div className="px-5 py-4">
+              <textarea
+                ref={textareaRef}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="ចុចប៊ូតុង «ចាប់ផ្តើមនិយាយ» ហើយនិយាយភាសាខ្មែរ... អត្ថបទនឹងលេចឡើងនៅទីនេះដោយស្វ័យប្រវត្តិ។ អ្នកក៏អាចវាយបន្ថែម ឬកែសម្រួលដោយផ្ទាល់បានដែរ។"
+                rows={12}
+                className="min-h-[300px] w-full resize-y border-0 bg-transparent text-base text-slate-900 placeholder:text-slate-400 focus:outline-none khmer-prose"
+              />
+            </div>
+
+            {/* Quick Punctuation & Editor Action Bar */}
+            <div className="border-t border-slate-100 bg-slate-50/60 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {QUICK_PUNCTUATION.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    title={item.title}
+                    onClick={() => handleInsertPunctuation(item.value)}
+                    className="inline-flex h-8 min-w-8 items-center justify-center rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={undoStack.length === 0}
+                  className="ml-1 inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  ថយក្រោយ
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmState({
+                      type: "clear-editor",
+                      title: "សម្អាតអត្ថបទទាំងអស់?",
+                      description:
+                        "អត្ថបទនៅក្នុងផ្ទាំងសរសេរនឹងត្រូវសម្អាត (អ្នកអាចចុច «ថយក្រោយ» ដើម្បីទាញមកវិញបាន)។",
+                      confirmLabel: "សម្អាតអត្ថបទ",
+                      tone: "danger",
+                    })
+                  }
+                  disabled={!text}
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  សម្អាត
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums text-slate-500">
+                <span>{stats.words} ពាក្យ</span>
+                <span aria-hidden="true">·</span>
+                <span>{stats.chars} តួអក្សរ</span>
+                <span aria-hidden="true">·</span>
+                <span>{stats.lines} បន្ទាត់</span>
+              </div>
+            </div>
+
+            {/* Output & Google Docs Actions Footer */}
+            <div className="border-t border-slate-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyText}
+                  disabled={!text}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  {copiedFeedback ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      បានចម្លង
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      ចម្លងអត្ថបទ
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadTxt}
+                  disabled={!text}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  ទាញយក .TXT
+                </button>
+
+                <button
+                  type="button"
+                  onClick={saveCurrentToHistory}
+                  disabled={!text.trim()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  រក្សាទុកជាព្រាង
+                </button>
+              </div>
+
+              {connectedDoc ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={requestAppendToGoogleDoc}
+                    disabled={!text.trim() || isSyncingDoc}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:opacity-40 whitespace-nowrap shrink-0"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    បញ្ជូនបន្ថែមទៅ Google Doc
+                  </button>
+                  <button
+                    type="button"
+                    onClick={requestReplaceGoogleDoc}
+                    disabled={isSyncingDoc}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                  >
+                    ជំនួសអត្ថបទក្នុង Doc
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
             </div>
           </div>
 
-          {/* Right Settings & Google Docs Panel */}
+          {/* Right Settings, Translation & Google Docs Panel */}
           <aside className="lg:col-span-4 space-y-5">
+            {/* Multilingual Speech Translation Card */}
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="space-y-3">
+                <div>
+                  <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                    <Languages className="h-4 w-4 text-blue-700" />
+                    បកប្រែសំឡេងទៅជាច្រើនភាសា
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                    ជ្រើសរើសភាសាគោលដៅ រួចចុចបកប្រែដើម្បីបង្កើតអត្ថបទច្រើនភាសាពីសំឡេងរបស់អ្នក។
+                  </p>
+                </div>
+
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  role="group"
+                  aria-label="ជ្រើសរើសភាសាគោលដៅសម្រាប់បកប្រែ"
+                >
+                  {TARGET_TRANSLATION_LANGUAGES.map((lang) => {
+                    const selected = selectedTargetLangs.includes(lang.code);
+                    return (
+                      <button
+                        key={lang.code}
+                        type="button"
+                        onClick={() => toggleTargetLang(lang.code)}
+                        aria-pressed={selected}
+                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          selected
+                            ? "border-blue-700 bg-blue-700 text-white"
+                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        {lang.labelKh} · {lang.nativeLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => runMultilingualTranslation(text)}
+                    disabled={
+                      isTranslating ||
+                      !text.trim() ||
+                      selectedTargetLangs.length === 0
+                    }
+                    className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Languages className="h-3.5 w-3.5" />
+                    {isTranslating
+                      ? "កំពុងបកប្រែ..."
+                      : `បកប្រែទៅ ${selectedTargetLangs.length} ភាសា`}
+                  </button>
+                  {translations.length > 0 ? (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleDownloadTranslations}
+                        className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Download className="h-3 w-3" />
+                        .TXT
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadTranslationsSubtitle("srt")}
+                        className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Download className="h-3 w-3" />
+                        .SRT
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadTranslationsSubtitle("vtt")}
+                        className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Download className="h-3 w-3" />
+                        .VTT
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
+              {translations.length > 0 ? (
+                <div className="mt-4 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-slate-50/40">
+                  {translations.map((item) => {
+                    const meta = TARGET_TRANSLATION_LANGUAGES.find(
+                      (l) => l.code === item.code
+                    );
+                    const displayLabel = meta
+                      ? `${meta.labelKh} (${meta.nativeLabel})`
+                      : item.languageName;
+
+                    return (
+                      <div key={item.code} className="p-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-900">
+                            {displayLabel}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyTranslation(
+                                  item.code,
+                                  item.translatedText
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                            >
+                              {copiedLangCode === item.code ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-600" />
+                                  បានចម្លង
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" />
+                                  ចម្លង
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`ទាញយក ${displayLabel} ទម្រង់ SRT`}
+                              onClick={() =>
+                                handleDownloadTranslationsSubtitle("srt", item)
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                            >
+                              <Download className="h-3 w-3" />
+                              SRT
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`ទាញយក ${displayLabel} ទម្រង់ VTT`}
+                              onClick={() =>
+                                handleDownloadTranslationsSubtitle("vtt", item)
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                            >
+                              <Download className="h-3 w-3" />
+                              VTT
+                            </button>
+                            {connectedDoc ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  requestAppendTranslationToDoc(
+                                    displayLabel,
+                                    item.translatedText
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap shrink-0"
+                              >
+                                <FileText className="h-3 w-3" />
+                                បញ្ចូលទៅ Google Doc
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-800 khmer-prose">
+                          {item.translatedText}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </section>
+
             {/* Google Docs Connection Card */}
             <section className="rounded-xl border border-slate-200 bg-white p-5">
               <div className="flex items-center justify-between gap-2">
